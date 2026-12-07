@@ -69,6 +69,7 @@ Tab completion works on commands and child entries.
 | `grep [-r] [-l] <filter\|text> [attr ...]` | | search one level (`-r` for the subtree); a bare word searches the usual naming attributes |
 | `search [-l] <filter\|text> [attr ...]` | | the same as `grep -r` |
 | `find <text\|filter>` | | search the subtree below the current entry and print the full DN of each match; text matches part of a name, case-insensitively, and needs no quotes |
+| `findlink [policy]` | | list the OUs, domain and sites whose `gPLink` applies a GPO, with link status and order; give the policy as a DN, a path or a GUID, or omit it to use the policy you're in |
 | `edit <target>` | `vi` | edit an entry in `$EDITOR` as LDIF; the shell sends only the changes |
 | `create <rdn> [objectClass ...]` | `touch` | create an entry from an editor template |
 | `mkdir <name>` | | create an OU (`OU=`, the default) or container (`CN=`) |

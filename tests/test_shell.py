@@ -224,3 +224,45 @@ def test_term_filter_escaping(sh):
     ) + ")"
     assert sh._term_filter("svc_*").startswith("(|(cn=svc_*)")
     assert sh._term_filter("cn=x") == "(cn=x)"
+
+
+POL_A = "CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies,CN=System," + BASE
+POL_B = "CN={6AC1786C-016F-11D2-945F-00C04FB984F9},CN=Policies,CN=System," + BASE
+
+
+@pytest.fixture
+def gpo_sh(sh):
+    d = sh.d
+    d._add("CN=System," + BASE, objectClass=[b"container"])
+    d._add("CN=Policies,CN=System," + BASE, objectClass=[b"container"])
+    d._add(POL_A, objectClass=[b"groupPolicyContainer"], displayName=[b"Default Domain Policy"])
+    d._add("CN=Machine," + POL_A, objectClass=[b"container"])
+    d._add(POL_B, objectClass=[b"groupPolicyContainer"], displayName=[b"Other Policy"])
+    d._add("CN=Machine," + POL_B, objectClass=[b"container"])
+    link = lambda dn, opt: f"[LDAP://{dn.lower()};{opt}]".encode()  # noqa: E731
+    # Domain root: A enforced then B, so B is link order 1 and A is link order 2.
+    d.entries[normalize_dn(BASE)].attrs["gPLink"] = [link(POL_A, 2) + link(POL_B, 0)]
+    d.entries[normalize_dn("OU=Sales," + BASE)].attrs["gPLink"] = [link(POL_A, 1)]
+    d._add("OU=Other," + BASE, objectClass=[b"organizationalUnit"], gPLink=[link(POL_B, 0)])
+    return sh
+
+
+def test_findlink_by_path(gpo_sh, capsys):
+    out = run(gpo_sh, capsys, "findlink " + POL_A).out.splitlines()
+    assert out == [
+        BASE + "  (enabled, enforced, link order 2)",
+        "OU=Sales," + BASE + "  (disabled, link order 1)",
+    ]
+
+
+def test_findlink_from_inside_policy(gpo_sh, capsys):
+    run(gpo_sh, capsys, "cd " + "CN=Machine," + POL_B)
+    out = run(gpo_sh, capsys, "findlink").out.splitlines()
+    assert out == [BASE + "  (enabled, link order 1)", "OU=Other," + BASE + "  (enabled, link order 1)"]
+
+
+def test_findlink_by_guid_and_errors(gpo_sh, capsys):
+    out = run(gpo_sh, capsys, "findlink 31b2f340-016d-11d2-945f-00c04fb984f9").out.splitlines()
+    assert len(out) == 2 and out[1].startswith("OU=Sales,")
+    assert "not a group policy" in run(gpo_sh, capsys, "findlink").err  # cwd is the domain root
+    assert "no such policy" in run(gpo_sh, capsys, "findlink {00000000-0000-0000-0000-000000000000}").err

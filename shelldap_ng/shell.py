@@ -128,6 +128,11 @@ def tokenize(line: str) -> list[str]:
     return tokens
 
 
+GUID_RE = re.compile(r"\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}", re.I)
+# One gPLink entry: [LDAP://cn={GUID},cn=policies,cn=system,DC=...;options]
+GPLINK_RE = re.compile(r"\[LDAP://([^;\]]+);(\d+)\]", re.I)
+
+
 def escape_filter_value(text: str) -> str:
     """Escape LDAP filter specials (RFC 4515), keeping '*' as a wildcard."""
     return "".join("\\%02x" % ord(c) if c in "()\\\0" else c for c in text)
@@ -566,6 +571,66 @@ class Shell(cmd.Cmd):
             print(dn)
         if self.interactive:
             print(f"# {len(dns)} match(es)", file=sys.stderr)
+
+    @command("findlink [policy]")
+    def do_findlink(self, args):
+        """List the containers (OUs, the domain, sites) whose gPLink applies a
+        Group Policy Object.
+
+        The policy may be given as a path or DN
+        (CN={GUID},CN=Policies,CN=System,DC=acme,DC=local), or just its GUID.
+        With no argument, uses the policy you are in (or beneath, e.g. its
+        CN=Machine container). Each match shows the link status (enabled /
+        disabled, enforced) and its link order on that container."""
+        if len(args) > 1:
+            raise UsageError()
+        policy = self._policy_dn(args[0] if args else None)
+        guid = GUID_RE.search(rdn_of(policy)).group(0)
+        pol = self.d.read(policy, ["displayName"])
+        if self.interactive:
+            name = pol.first("displayName") if pol else ""
+            print(f"# {name or '(no displayName)'}: {policy}", file=sys.stderr)
+
+        bases = [self.d.base]
+        config = self.d.root_dse.first("configurationNamingContext")
+        if config:
+            bases.append("CN=Sites," + config)  # site links live in the configuration NC
+        found = []
+        for base in bases:
+            try:
+                entries = self.d.search(base, f"(gPLink=*{guid}*)", scope=SCOPE_SUB, attrs=["gPLink"])
+            except LDAPError:
+                if base == self.d.base:
+                    raise
+                continue
+            for e in entries:
+                links = GPLINK_RE.findall(e.first("gPLink"))
+                for i, (link_dn, options) in enumerate(links):
+                    if dn_equal(link_dn, policy):
+                        found.append((e.dn, int(options), len(links) - i))
+        found.sort(key=lambda f: [r.lower() for r in reversed(split_dn(f[0]))])
+        for dn, options, order in found:
+            status = "disabled" if options & 1 else "enabled"
+            if options & 2:
+                status += ", enforced"
+            print(f"{dn}  ({status}, link order {order})")
+        if self.interactive:
+            print(f"# {len(found)} link(s)", file=sys.stderr)
+
+    def _policy_dn(self, arg: Optional[str]) -> str:
+        """Find the groupPolicyContainer DN named by arg, or containing the cwd."""
+        if arg and GUID_RE.fullmatch("{" + arg.strip("{}") + "}"):
+            dn = join_dn([f"CN={{{arg.strip('{}')}}}", "CN=Policies", "CN=System"] + split_dn(self.d.base))
+            if not self.d.exists(dn):
+                raise ValueError(f"{arg}: no such policy")
+        else:
+            dn = self.resolve(arg, must_exist=True) if arg else self.cwd
+        rdns = split_dn(dn)
+        for i in range(len(rdns) - 1):
+            if GUID_RE.fullmatch(rdn_value(rdns[i])) and rdn_value(rdns[i + 1]).lower() == "policies":
+                return join_dn(rdns[i:])
+        where = arg or "the current entry"
+        raise ValueError(f"{where} is not a group policy (expected CN={{GUID}},CN=Policies,...)")
 
     def _term_filter(self, term: str) -> str:
         """Turn a search term into an LDAP filter.
